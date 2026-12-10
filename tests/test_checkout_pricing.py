@@ -98,7 +98,7 @@ class RegionalPricingHTTPTests(HTTPCase):
     def create(self, **extra):
         app.RATE_LIMITER=app.SlidingWindowLimiter()
         status,data,_=self.post('/api/orders',{'items':self.items,'country':'SA',
-            'customer':self.customer,'total':1,'currency':'EGP',**extra})
+            'customer':self.customer,'total':1,'currency':'EGP','paymentProvider':'paypal',**extra})
         self.assertEqual(status,201)
         return self.db.orders[data['order']['id']]
 
@@ -108,7 +108,7 @@ class RegionalPricingHTTPTests(HTTPCase):
     def test_international_orders_charge_exact_usd_without_fx(self):
         with patch.object(fx,'issue',side_effect=AssertionError('no FX quote')), \
              patch.object(fx,'verify',side_effect=AssertionError('no FX conversion')):
-            status,data,headers=self.post('/api/checkout-quote',{'items':self.items,'country':'SA'})
+            status,data,headers=self.post('/api/checkout-quote',{'items':self.items,'country':'SA','paymentProvider':'paypal'})
             self.assertEqual((status,data['quote']),(200,None))
             self.assertEqual(headers['Cache-Control'],'no-store')
             saved=self.create()
@@ -117,17 +117,20 @@ class RegionalPricingHTTPTests(HTTPCase):
         self.assertEqual(self.paypal.call_args.args[0]['total'],4.99)
         self.kashier.assert_not_called()
 
-    def test_legacy_kashier_quote_does_not_bypass_regional_restriction(self):
-        q=self.legacy_quote()
-        for token in (None,q['token'],q['token']+'x'):
-            status,body,_=self.post('/api/orders',{'items':self.items,'country':'SA',
-                'customer':self.customer,'paymentProvider':'kashier','quoteToken':token})
-            self.assertEqual((status,body['code']),(403,'PAYMENT_PROVIDER_NOT_ALLOWED'))
+    def test_kashier_requires_a_valid_current_quote_before_international_payment(self):
+        quote=self.legacy_quote()
+        body={'items':self.items,'country':'SA','customer':self.customer,'paymentProvider':'kashier'}
+        for changes in ({},{'quoteToken':quote['token']+'x'},
+                        {'quoteToken':quote['token'],'items':[{'id':'book2'}]}):
+            status,data,_=self.post('/api/orders',{**body,**changes})
+            self.assertEqual((status,data['code']),(409,'QUOTE_REFRESH_REQUIRED'))
+        with patch.object(fx.time,'time',return_value=quote['expiresAt']):
+            self.assertEqual(self.post('/api/orders',{**body,'quoteToken':quote['token']})[0],409)
         self.insert.assert_not_called();self.kashier.assert_not_called();self.paypal.assert_not_called()
 
     def test_fx_failure_cannot_block_paypal_but_cross_site_requests_are_rejected(self):
         with patch.object(fx,'usd_egp_rate',side_effect=fx.RateUnavailable()):
-            self.assertEqual(self.post('/api/checkout-quote',{'items':self.items,'country':'SA'})[0],200)
+            self.assertEqual(self.post('/api/checkout-quote',{'items':self.items,'country':'SA','paymentProvider':'paypal'})[0],200)
             self.create()
         count=self.insert.call_count
         self.assertEqual(self.post('/api/checkout-quote',{'items':self.items},
@@ -138,7 +141,7 @@ class RegionalPricingHTTPTests(HTTPCase):
         with patch.object(app.Handler,'pricing_country',return_value='EG'), \
              patch.object(fx,'usd_egp_rate',side_effect=AssertionError('no FX lookup')):
             self.assertIsNone(self.post('/api/checkout-quote',{'items':self.items})[1]['quote'])
-            saved=self.create()
+            saved=self.create(paymentProvider='kashier')
         self.assertEqual((saved['total'],saved['currency'],saved['paymentMethod']),(149.99,'EGP','Kashier'))
         self.assertIsNone(saved['pricingQuote']);self.paypal.assert_not_called()
 
@@ -162,7 +165,7 @@ class RegionalPricingHTTPTests(HTTPCase):
         with patch.object(app.Handler,'pricing_country',return_value='EG'):
             for ids,total in cases:
                 self.items=[{'id':bid,'price':0.01,'bundleEligible':True} for bid in ids]
-                saved=self.create()
+                saved=self.create(paymentProvider='kashier')
                 self.assertEqual((saved['total'],saved['currency']),(total,'EGP'))
                 self.assertEqual(self.kashier.call_args.args[0]['total'],total)
         self.paypal.assert_not_called()
@@ -182,7 +185,7 @@ class RegionalPricingHTTPTests(HTTPCase):
             for offer in app.catalog.OFFERS.values():
                 ids=offer['books'];self.items=[{'id':bid,'price':0.01} for bid in ids]
                 with patch.object(app.Handler,'pricing_country',return_value=country):
-                    saved=self.create(offerPrice=1)
+                    saved=self.create(offerPrice=1,paymentProvider='kashier' if country=='EG' else 'paypal')
                 self.assertEqual([x['id'] for x in saved['items']],ids)
                 self.assertEqual((saved['total'],saved['currency']),(offer['prices'][currency],currency))
                 gateway=self.kashier if country=='EG' else self.paypal

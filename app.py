@@ -226,22 +226,19 @@ def checkout_ready():
     """Never accept payment unless originals and durable order storage are ready."""
     return all(checkout_readiness().values())
 
-def regional_payment_provider(country):
-    """Only trusted Egyptian pricing may use Kashier; all other visitors use PayPal."""
-    return 'kashier' if country == 'EG' else 'paypal'
-
-
-def regional_checkout_ready(country):
-    if regional_payment_provider(country) == 'paypal':
+def checkout_provider_ready(provider, currency):
+    """Each gateway has its own readiness; buyer country only selects prices."""
+    if provider == 'paypal':
         return paypal_ready('USD')
-    return payment_provider() == 'kashier' and checkout_ready() and payment_currency_supported('EGP')
+    return (provider == 'kashier' and payment_provider() == 'kashier'
+            and checkout_ready() and payment_currency_supported(currency))
 
 
 def checkout_catalog_revision(country, at):
     # Bind carts to the current currency policy and the currency shown to the buyer.
     currency = localization.COUNTRIES[country]['currency']
     revision = book_promotion.revision(store_catalog.revision(), at, currency)
-    return f'{revision}:egp-usd:{currency}:{catalog.PRICING_VERSION}:regional-payments-v1'
+    return f'{revision}:egp-usd:{currency}:{catalog.PRICING_VERSION}:dual-payments-v2'
 
 def paypal_ready(currency):
     checks=checkout_readiness()
@@ -335,7 +332,7 @@ def payment_price_summary(order):
             charge=Decimal(str(price.get('chargeTotal','NaN')))
             display_currency=price.get('displayCurrency')
             supported=(currency=='EGP' and display_currency in ('USD','KWD') or
-                       currency=='USD' and display_currency=='KWD')
+                       currency=='USD' and display_currency in ('KWD','EGP'))
             if (supported and price.get('chargeCurrency')==currency and
                     display.is_finite() and display>0 and charge.is_finite() and charge==amount):
                 summary.update(displayCurrency=display_currency,
@@ -980,13 +977,12 @@ class Handler(BaseHTTPRequestHandler):
                         or os.environ.get('TABO_CHECKOUT_ENABLED') == '1') and (
                         requested_revision != checkout_catalog_revision(country, pricing_at)):
                     return self.respond(409,{'ok':False,'code':'CATALOG_REFRESH_REQUIRED','error':'تغيرت الأسعار أو العروض. حدّث السلة وراجع الإجمالي قبل الدفع.'})
-                required_provider = regional_payment_provider(country)
-                selected=data.get('paymentProvider') or required_provider
-                if selected != required_provider:
+                selected=data.get('paymentProvider') or 'kashier'
+                if selected not in ('kashier','paypal'):
                     return self.respond(403,{'ok':False,'code':'PAYMENT_PROVIDER_NOT_ALLOWED',
-                                             'error':'وسيلة الدفع غير متاحة لدولتك. حدّث صفحة الشراء.'})
+                                             'error':'وسيلة الدفع غير متاحة. حدّث صفحة الشراء.'})
                 using_paypal=selected=='paypal'
-                if not regional_checkout_ready(country):
+                if not checkout_provider_ready(selected, localization.COUNTRIES[country]['currency']):
                     return self.respond(503,{'ok':False,'error':'الشراء غير متاح حاليًا. يرجى العودة قريبًا.'})
                 items=data.get('items')
                 if not isinstance(items,list) or not 1<=len(items)<=len(BOOKS):
@@ -994,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
                 ids=[x.get('id') if isinstance(x,dict) else None for x in items]
                 if any(i not in BOOKS for i in ids) or len(set(ids))!=len(ids):
                     return self.respond(400,{'ok':False,'error':'الكتب غير صالحة أو مكررة.'})
-                price_config=localization.pricing_for_country(PRICES,country,at=pricing_at)
+                price_config=localization.pricing_for_country(PRICES,'SA' if using_paypal else country,at=pricing_at)
                 total=catalog.total_for_items(ids,price_config)
                 currency=price_config['currency']
                 if not (paypal_ready(currency) if using_paypal else payment_currency_supported(currency)):
@@ -1012,6 +1008,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(400,{'ok':False,'code':'INVALID_CUSTOMER','fields':field_errors,
                                              'error':'راجع بيانات التواصل الموضحة قبل الدفع.'})
                 pricing_quote=None
+                if using_paypal and country == 'EG':
+                    displayed=localization.pricing_for_country(PRICES,country,at=pricing_at)
+                    pricing_quote={'displayCurrency':'EGP',
+                                   'displayTotal':f'{catalog.total_for_items(ids,displayed):.2f}',
+                                   'chargeCurrency':'USD','chargeTotal':f'{total:.2f}'}
                 if conversion:
                     pricing_quote=checkout_pricing.verify(data.get('quoteToken'),ids,country,total,payment_mode(),os.environ.get('TABO_SESSION_BINDING_KEY',''))
                     total=float(Decimal(pricing_quote['chargeTotal']))
@@ -1563,24 +1564,26 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/health': return self.respond(200,{'ok':True})
         if route=='/api/config':
             country=self.pricing_country()
-            return self.respond(200,{'checkoutEnabled':regional_checkout_ready(country),
-                                     'paymentProvider':regional_payment_provider(country)})
+            return self.respond(200,{'checkoutEnabled':checkout_provider_ready('kashier',localization.COUNTRIES[country]['currency']) or paypal_ready('USD'),
+                                     'paymentProvider':'kashier'})
         if route=='/api/store-config':
             pricing_at = time.time()
             requested=parse_qs(parsed.query).get('country',[''])[0]
             country=self.pricing_country(requested)
             config=localization.pricing_for_country(PRICES,country,at=pricing_at)
-            provider=regional_payment_provider(country)
-            config['checkoutEnabled']=regional_checkout_ready(country)
-            config['checkoutSupported']=True if provider=='paypal' else payment_currency_supported('EGP')
-            config['paypalAvailable']=provider=='paypal' and config['checkoutEnabled']
-            config['allowedPaymentProviders']=[provider]
+            config['kashierAvailable']=checkout_provider_ready('kashier',config['currency'])
+            config['paypalAvailable']=paypal_ready('USD')
+            config['checkoutEnabled']=config['kashierAvailable'] or config['paypalAvailable']
+            config['checkoutSupported']=config['currency'] in ('EGP','USD')
+            config['allowedPaymentProviders']=['kashier','paypal']
+            if config['currency']=='EGP':
+                config['paypalPricing']=localization.pricing_for_country(PRICES,'SA',at=pricing_at)
             config['receiptEmailEnabled']=order_receipts.enabled()
             config['bookEmailEnabled']=book_emails.enabled()
             config['catalogRevision']=checkout_catalog_revision(country, pricing_at)
             config['recoveryEmailEnabled']=checkout_recovery.enabled() and store_catalog.reminders_enabled()
-            config['paymentProvider']=provider
-            config['chargeCurrency']=config['currency']
+            config['paymentProvider']='kashier'
+            config['chargeCurrency']='EGP'
             return self.respond(200,config)
         if route=='/api/book-stats':
             defaults={book_id:{'rating':None,'reviews':0,'pageCount':None}

@@ -15,7 +15,7 @@ function renderPricing(price){
     const display=Number(price.displayTotal),charge=Number(price.chargeTotal);
     if(!Number.isFinite(display)||display<=0||!Number.isFinite(charge)||charge<=0)return;
     const viaKashier=['USD','KWD'].includes(price.displayCurrency)&&price.chargeCurrency==='EGP';
-    const viaPaypal=price.displayCurrency==='KWD'&&price.chargeCurrency==='USD';
+    const viaPaypal=['KWD','EGP'].includes(price.displayCurrency)&&price.chargeCurrency==='USD';
     const converted=viaKashier||viaPaypal;
     if(price.displayCurrency!==price.chargeCurrency&&!converted)return;
     if(!converted&&display!==charge)return;
@@ -30,7 +30,7 @@ function renderPricing(price){
         (en?'Kashier will charge EGP '+amount.format(charge)+'.':'سيتم تحصيل '+amount.format(charge)+' جنيه مصري عبر كاشير.');
     const bankNote=document.getElementById('bankNote');bankNote.hidden=!converted;
     bankNote.textContent=viaPaypal?
-        (en?'This USD amount follows the store\'s international prices; it is not a live conversion from KWD. Your bank or PayPal may charge exchange fees.':'يُحسب المبلغ وفق أسعار المتجر الدولية بالدولار، وليس تحويلًا لحظيًا من الدينار. قد تُطبق رسوم صرف من البنك أو PayPal.'):
+        (en?'This USD amount follows the store\'s international prices; it is not a live conversion of the displayed currency. Your bank or PayPal may charge exchange fees.':'يُحسب المبلغ وفق أسعار المتجر الدولية بالدولار، وليس تحويلًا لحظيًا للعملة المعروضة. قد تُطبق رسوم صرف من البنك أو PayPal.'):
         (en?'If your card uses another currency, your bank determines its conversion rate and any fees.':'عند اختلاف عملة بطاقتك، يحدد بنكك سعر التحويل وأي رسوم.');
     box.hidden=false;
 }

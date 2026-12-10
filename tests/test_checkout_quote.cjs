@@ -20,7 +20,7 @@ function boot(){
     const calls=[],alerts=[],events=[],redirects=[];
     const c=vm.createContext({
         document:{getElementById:id=>nodes[id]},
-        storeConfig:{paymentProvider:'kashier',currency:'USD',country:'SA',checkoutSupported:true},
+        storeConfig:{paymentProvider:'kashier',currency:'USD',country:'SA',kashierAvailable:true,paypalAvailable:true,checkoutSupported:true},
         cart:[{id:'book1'}],currentLanguage:'ar',BACKEND_URL:'https://synthetic.invalid',
         window:{TABO_CHECKOUT_READY:true,TaboTracking:{track:(...a)=>events.push(a)},
                 location:{assign:u=>redirects.push(u)}},
@@ -37,7 +37,7 @@ function boot(){
         calls.push({url,options});
         return {ok:true,json:async()=>({ok:true,quote:quote()})};
     };
-    vm.runInContext(fields+quoteSource+'\nasync function checkoutWithPaymentLink(){'+checkoutSource,c);
+    vm.runInContext(fields+quoteSource+'\nfunction paypalUsdTotal(){'+core.split('function paypalUsdTotal(){')[1].split('async function checkoutWithPaymentLink(){')[0]+'\nasync function checkoutWithPaymentLink(){'+checkoutSource,c);
     return {c,nodes,calls,alerts,events,redirects,quote};
 }
 (async()=>{
@@ -77,9 +77,9 @@ function boot(){
     }
     {
         const {c,calls,events,redirects}=boot();
-        // A stale client that still selects international Kashier must stop.
+        // The first click gets a quote and requires review before creating an order.
         await c.checkoutWithPaymentLink();
-        assert.equal(calls.length,0);assert.equal(events.length,0);assert.equal(redirects.length,0);
+        assert.equal(calls.length,1);assert.match(calls[0].url,/checkout-quote$/);assert.equal(events.length,0);assert.equal(redirects.length,0);
     }
     {
         const {c,nodes,quote}=boot();
@@ -93,7 +93,7 @@ function boot(){
         c.storeConfig.catalogRevision='updated-prices';
         assert.equal(Boolean(c.currentCheckoutQuote()),false);
     }
-    console.log('5 legacy quote groups passed; regional checkout rejects international Kashier before payment.');
+    console.log('5 quote groups passed; international Kashier requires a valid disclosed EGP quote before payment.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 require('./test_catalog_pricing.cjs');

@@ -280,7 +280,7 @@ function displayChargeQuote(){
 }
 async function refreshCheckoutQuote(force=false){
     const note=document.getElementById('chargeCurrencyNote'),button=document.getElementById('checkoutBtn');
-    if(!needsEgpQuote() || !window.TABO_CHECKOUT_READY){
+    if(!needsEgpQuote() || !window.TABO_CHECKOUT_READY || storeConfig.kashierAvailable!==true){
         checkoutQuote=null;checkoutQuotePending='';checkoutQuoteRequest++;
         note.style.display='none';return false;
     }
@@ -315,44 +315,49 @@ async function refreshCheckoutQuote(force=false){
         return false;
     }finally{
         clearTimeout(timeout);
-        if(request===checkoutQuoteRequest){checkoutQuotePending='';button.disabled=!window.TABO_CHECKOUT_READY||checkoutInFlight;}
+        if(request===checkoutQuoteRequest){checkoutQuotePending='';button.disabled=!window.TABO_CHECKOUT_READY||storeConfig.kashierAvailable!==true||checkoutInFlight;}
     }
 }
 /* EGP quote end */
 
 function paypalUsdTotal(){
-    return storeConfig.currency==='USD'?calculatePricing().final:null;
+    if(!cart.length)return null;
+    if(storeConfig.currency==='USD')return calculatePricing().final;
+    const pricing=storeConfig.paypalPricing;
+    if(pricing?.currency!=='USD'||typeof TaboOfferPricing==='undefined')return null;
+    const amount=TaboOfferPricing.best(cart.map(item=>item.id),pricing).totalMinor/100;
+    return Number.isFinite(amount)&&amount>0?amount:null;
 }
 
 function renderPayPalChoice(){
     const button=document.getElementById('paypalCheckoutBtn'),note=document.getElementById('paypalCheckoutNote');
     const card=document.getElementById('checkoutBtn');
-    const egypt=storeConfig.country==='EG'&&storeConfig.currency==='EGP'&&storeConfig.paymentProvider==='kashier';
-    const international=storeConfig.country!=='EG'&&storeConfig.currency==='USD'&&storeConfig.paymentProvider==='paypal';
-    if(card){card.hidden=!egypt;card.disabled=!egypt||checkoutInFlight||!window.TABO_CHECKOUT_READY||!cart.length;}
-    for(const [id,visible] of [['kashierPaymentBrands',egypt],['paypalPaymentBrands',international],['applePayAvailability',egypt]]){
-        const node=document.getElementById(id);if(node)node.hidden=!visible;
+    const configured=storeConfig.paymentProvider==='kashier';
+    const ready=window.TABO_CHECKOUT_READY&&cart.length>0;
+    if(card){card.hidden=!configured;card.disabled=!ready||checkoutInFlight||storeConfig.kashierAvailable!==true;}
+    for(const id of ['kashierPaymentBrands','paypalPaymentBrands','applePayAvailability']){
+        const node=document.getElementById(id);if(node)node.hidden=!configured;
     }
     if(!button||!note)return;
-    const available=international&&storeConfig.paypalAvailable===true&&window.TABO_CHECKOUT_READY&&cart.length>0;
-    button.hidden=note.hidden=!international;button.disabled=checkoutInFlight||!available;
-    button.textContent=currentLanguage==='en'?'Pay with PayPal in USD':'الدفع عبر PayPal بالدولار';
-    note.textContent=storeConfig.paypalAvailable===true?
-        (currentLanguage==='en'?'PayPal charges the displayed USD total.':'يحصّل PayPal الإجمالي المعروض بالدولار الأمريكي.'):
+    const amount=configured?paypalUsdTotal():null;
+    const available=storeConfig.paypalAvailable===true&&amount!==null;
+    button.hidden=note.hidden=!configured;button.disabled=checkoutInFlight||!ready||!available;
+    button.textContent=(currentLanguage==='en'?'Pay with PayPal in USD':'الدفع عبر PayPal بالدولار')+(amount!==null?' — $'+amount.toFixed(2):'');
+    note.textContent=available?
+        (currentLanguage==='en'?`PayPal will charge USD ${amount.toFixed(2)} for this order.`:`عند اختيار PayPal سيتم تحصيل ${amount.toFixed(2)} دولار أمريكي لهذا الطلب.`):
         (currentLanguage==='en'?'PayPal checkout is temporarily unavailable. Please try again later.':'الدفع عبر PayPal غير متاح مؤقتًا. يرجى المحاولة لاحقًا.');
 }
 
 async function checkoutWithPaymentLink(){
     const selected=arguments[0]==='paypal'?'paypal':storeConfig.paymentProvider;
     if(checkoutInFlight)return;
-    const expected=storeConfig.country==='EG'&&storeConfig.currency==='EGP'?'kashier':'paypal';
-    if(selected!==expected||storeConfig.paymentProvider!==expected){
-        checkoutStatus(currentLanguage==='en'?'Reload checkout to use the payment method for your country.':'حدّث صفحة الشراء لاستخدام وسيلة الدفع المتاحة لدولتك.');
+    if(!['kashier','paypal'].includes(selected)||storeConfig.paymentProvider!=='kashier'){
+        checkoutStatus(currentLanguage==='en'?'Reload checkout to update the available payment methods.':'حدّث صفحة الشراء لتحديث وسائل الدفع المتاحة.');
         return;
     }
     const useQuote=selected!=='paypal'&&needsEgpQuote();
     const paypalAmount=selected==='paypal'?paypalUsdTotal():null;
-    if(!window.TABO_CHECKOUT_READY||(selected==='paypal'&&(storeConfig.paypalAvailable!==true||paypalAmount===null))){
+    if(!window.TABO_CHECKOUT_READY||(selected==='paypal'?(storeConfig.paypalAvailable!==true||paypalAmount===null):storeConfig.kashierAvailable!==true)){
         alert(storeConfig.checkoutSupported?t('preview'):t('currencyPending'));
         return;
     }

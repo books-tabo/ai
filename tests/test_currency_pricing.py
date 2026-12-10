@@ -69,8 +69,8 @@ class CurrencyPricingHTTPTests(HTTPCase):
     def test_international_currency_and_egypt_with_a_saved_kuwait_selection(self):
         cfg = self.config('KW')
         self.assertEqual((cfg['country'], cfg['currency']), ('KW', 'USD'))
-        self.assertEqual(cfg['chargeCurrency'],'USD')
-        self.assertEqual(cfg['paymentProvider'],'paypal')
+        self.assertEqual(cfg['chargeCurrency'],'EGP')
+        self.assertEqual(cfg['paymentProvider'],'kashier')
         self.assertTrue(cfg['checkoutSupported'])
         for country in ('EG', 'SA', 'US', 'AU', 'BR'):
             self.assertEqual(self.config(country)['currency'], 'USD')
@@ -85,7 +85,7 @@ class CurrencyPricingHTTPTests(HTTPCase):
 
     def test_paypal_kuwait_order_charges_usd_and_preserves_private_referral(self):
         items=[{'id':'book20'}]
-        cart={'country':'KW','items':items,'catalogRevision':self.config('KW')['catalogRevision']}
+        cart={'country':'KW','items':items,'paymentProvider':'paypal','catalogRevision':self.config('KW')['catalogRevision']}
         status,reply,_=self.post('/api/checkout-quote',cart)
         self.assertEqual((status,reply['quote']),(200,None))
         with patch.object(fx,'usd_egp_rate',side_effect=AssertionError('no FX conversion')), \

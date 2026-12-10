@@ -28,6 +28,13 @@ for(const en of [false,true]){
     assert.match(nodes.chargeTotal.textContent,/34.99/);
     assert.match(nodes.chargeTotal.textContent,/(PayPal|دولار أمريكي)/);
     assert.equal(nodes.bankNote.hidden,false);
+    context.price={displayCurrency:'EGP',displayTotal:'279.99',chargeCurrency:'USD',chargeTotal:'7.99'};
+    vm.runInContext('renderPricing(price)',context);
+    assert.equal(nodes.paymentSummary.hidden,false);
+    assert.match(nodes.displayTotal.textContent,/279.99/);
+    assert.match(nodes.chargeTotal.textContent,/7.99/);
+    assert.match(nodes.chargeTotal.textContent,/PayPal/);
+    assert.equal(nodes.bankNote.hidden,false);
     for(const price of [null,{displayCurrency:'USD',displayTotal:'NaN',chargeCurrency:'EGP',chargeTotal:'100'},
                         {displayCurrency:'USD',displayTotal:'10',chargeCurrency:'USD',chargeTotal:'500'}]){
         context.price=price;vm.runInContext('renderPricing(price)',context);

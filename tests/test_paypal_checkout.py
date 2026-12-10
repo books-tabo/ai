@@ -203,7 +203,9 @@ class PayPalHTTPTests(HTTPCase):
             with patch.object(app.Handler,'pricing_country',return_value='EG'):
                 with self.opener.open(self.base+'/api/store-config?country=EG') as response:
                     egypt=json.load(response)
-            self.assertFalse(egypt['paypalAvailable'])
+            self.assertTrue(egypt['paypalAvailable'])
+            self.assertEqual(egypt['paypalPricing']['currency'],'USD')
+            self.assertEqual(egypt['paypalPricing']['bookPolicies']['book20']['price'],4.99)
 
             request={'paymentProvider':'paypal','country':'KW','catalogRevision':config['catalogRevision'],
                 'items':[{'id':'book20','price':0.01},{'id':'book21','price':0.01}],
