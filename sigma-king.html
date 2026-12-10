@@ -145,7 +145,7 @@ function renderEmailHelp(){
 }
 async function loadStoreConfig(country=browserCountryHint()){
     const request=++configRequest;
-    configLoaded=false;window.TABO_CHECKOUT_READY=false;storeConfig.paypalAvailable=false;storeConfig.paymentProvider='';
+    configLoaded=false;window.TABO_CHECKOUT_READY=false;storeConfig.paypalAvailable=false;storeConfig.kashierAvailable=false;storeConfig.paymentProvider='';
     updateCart();renderPayPalChoice();document.getElementById('countrySelect').disabled=true;
     const notice=document.getElementById('configNotice');notice.hidden=false;notice.textContent=t('loading');
     document.getElementById('retryConfig').hidden=true;

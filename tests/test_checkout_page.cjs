@@ -21,7 +21,7 @@ async function boot(saved=JSON.stringify([{id:'book20'},{id:'book21'}]),reminder
   calls.push({url,options});
   if(url.startsWith('/api/store-config')){
    const egp=new URL(url,c.location.origin).searchParams.get('country')==='EG';
-   return {ok:true,json:async()=>({...fixtures[egp?'egp':'usd'],checkoutEnabled:true,checkoutSupported:true,paymentProvider:egp?'kashier':'paypal',paypalAvailable:!egp,recoveryEmailEnabled:reminders})};
+   return {ok:true,json:async()=>({...fixtures[egp?'egp':'usd'],checkoutEnabled:true,checkoutSupported:true,paymentProvider:'kashier',kashierAvailable:true,paypalAvailable:true,...(egp?{paypalPricing:fixtures.usd}:{}),recoveryEmailEnabled:reminders})};
   }
   if(url==='/api/checkout-quote'){
    const quartet=JSON.parse(options.body).items.some(x=>x.id==='book23');
@@ -30,7 +30,7 @@ async function boot(saved=JSON.stringify([{id:'book20'},{id:'book21'}]),reminder
 
   if(url==='/api/orders'){
    const paypal=JSON.parse(options.body).paymentProvider==='paypal';
-   return {ok:true,json:async()=>({ok:true,order:{id:'TABO-0000000000000001',items:[{id:'book20'},{id:'book21'}],total:paypal?7.99:399.50,currency:paypal?'USD':'EGP'},payment_url:paypal?'https://www.sandbox.paypal.com/checkoutnow?token=PAYPALORDER1234567':'https://payments.kashier.io/session/synthetic',tracking_url:'/pending.html?key='+'a'.repeat(64)})};
+   return {ok:true,json:async()=>({ok:true,order:{id:'TABO-0000000000000001',items:[{id:'book20'},{id:'book21'}],total:paypal?7.99:JSON.parse(options.body).country==='EG'?279.99:399.50,currency:paypal?'USD':'EGP'},payment_url:paypal?'https://www.sandbox.paypal.com/checkoutnow?token=PAYPALORDER1234567':'https://payments.kashier.io/session/synthetic',tracking_url:'/pending.html?key='+'a'.repeat(64)})};
   }
   throw Error('Unexpected synthetic request');
  };
@@ -98,12 +98,12 @@ async function pendingCase(status,ready,activationFails=false){
   assert.equal(nodes.checkoutName.focused,true);
   nodes.checkoutEmail.events.input();assert.equal(nodes.checkoutEmailError.hidden,true);
  }
- for(const method of ['card','paypal']){
+ for(const country of ['EG','SA'])for(const method of ['card','paypal']){
   const {c,nodes,calls,redirects,events,session}=await boot();
-  if(method==='card')await c.loadStoreConfig('EG');
+  await c.loadStoreConfig(country);
   assert.equal(nodes.checkoutContent.hidden,false);assert.equal(nodes.emptyCart.hidden,true);
-  assert.match(nodes.cartFinal.textContent,method==='card'?/279[.,]99/:/7[.,]99/);
-  assert.equal(nodes.paypalCheckoutBtn.hidden,method==='card');assert.equal(nodes.checkoutBtn.hidden,method!=='card');
+  assert.match(nodes.cartFinal.textContent,country==='EG'?/279[.,]99/:/7[.,]99/);
+  assert.equal(nodes.paypalCheckoutBtn.hidden,false);assert.equal(nodes.checkoutBtn.hidden,false);
   assert.equal(calls.filter(call=>call.url==='/api/orders').length,0);
   await nodes[method==='card'?'checkoutBtn':'paypalCheckoutBtn'].events.click();
   assert.deepEqual(redirects,[method==='card'?'https://payments.kashier.io/session/synthetic':'https://www.sandbox.paypal.com/checkoutnow?token=PAYPALORDER1234567']);
@@ -112,7 +112,7 @@ async function pendingCase(status,ready,activationFails=false){
  }
  {
   const {c,nodes,calls}=await boot();await c.loadStoreConfig('EG');
-  assert.equal(nodes.paypalCheckoutBtn.hidden,true);assert.match(nodes.cartFinal.textContent,/279[.,]99/);
+  assert.equal(nodes.paypalCheckoutBtn.hidden,false);assert.match(nodes.paypalCheckoutNote.textContent,/7\.99.*دولار/);assert.match(nodes.cartFinal.textContent,/279[.,]99/);
   nodes.checkoutEmail.value='';await nodes.checkoutBtn.events.click();assert(!calls.some(call=>call.url==='/api/orders'));
   nodes.languageToggle.events.click();assert.equal(c.document.documentElement.lang,'en');
  }
@@ -120,11 +120,11 @@ async function pendingCase(status,ready,activationFails=false){
   const {c,nodes,calls}=await boot(JSON.stringify(['book20','book21','book22','book23'].map(id=>({id}))));
   assert.match(nodes.cartFinal.textContent,/13[.,]99/);
   assert.match(nodes.cartOfferSummary.textContent,/السيجما/);
-  assert(!calls.some(x=>x.url==='/api/checkout-quote'));
-  assert.equal(nodes.checkoutBtn.hidden,true);assert.equal(nodes.kashierPaymentBrands.hidden,true);assert.equal(nodes.applePayAvailability.hidden,true);assert.equal(nodes.paypalPaymentBrands.hidden,false);
+  assert(calls.some(x=>x.url==='/api/checkout-quote'));
+  assert.equal(nodes.checkoutBtn.hidden,false);assert.equal(nodes.kashierPaymentBrands.hidden,false);assert.equal(nodes.applePayAvailability.hidden,false);assert.equal(nodes.paypalPaymentBrands.hidden,false);
   await c.loadStoreConfig('EG');assert.match(nodes.cartFinal.textContent,/539[.,]99/);
   assert.match(nodes.cartOfferSummary.textContent,/السيجما/);
-  assert.equal(nodes.paypalCheckoutBtn.hidden,true);
+  assert.equal(nodes.paypalCheckoutBtn.hidden,false);
   assert(!calls.some(x=>x.url==='/api/orders'));
  }
  for(const saved of ['not-json','null','{}','[]']){const {nodes,calls}=await boot(saved);assert.equal(nodes.emptyCart.hidden,false);assert.equal(nodes.checkoutContent.hidden,true);assert(!calls.some(call=>call.url==='/api/orders'));}
@@ -147,5 +147,5 @@ async function pendingCase(status,ready,activationFails=false){
   assert.equal(url.pathname,'/checkout');assert.equal(url.searchParams.get('fbclid'),'a+b');assert.equal(url.searchParams.get('utm_source'),'facebook');assert.deepEqual(url.searchParams.getAll('utm_term'),['one','two']);assert(!url.searchParams.has('offer'));assert(!url.searchParams.has('cart'));
  }
  await pendingCase('PENDING',false);await pendingCase('PENDING',true);await pendingCase('PAID',false);await pendingCase('PAID',true);await pendingCase('PAID',true,true);
- console.log('Checkout page: both direct gateways, exact shared pack prices, EGP exclusion, preserved ad params, empty carts, no premature Purchase and automatic device-bound paid delivery/retry passed.');
+ console.log('Checkout page: both direct gateways, exact shared pack prices, both gateways in Egypt and abroad, preserved ad params, empty carts, no premature Purchase and automatic device-bound paid delivery/retry passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
