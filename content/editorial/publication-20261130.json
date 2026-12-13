@@ -1,0 +1,103 @@
+{
+  "date": "2026-11-30",
+  "partial_batch": true,
+  "published": 4,
+  "book_id": "book7",
+  "words": 1940,
+  "plan_published": 52,
+  "plan_total": 84,
+  "remaining": 32,
+  "blog_total": 59,
+  "published_at": "2026-11-30T05:49:48.978803Z",
+  "pr": "https://github.com/books-tabo/ai/pull/127",
+  "pr_state": "open",
+  "database": {
+    "insert_only": true,
+    "old_count": 55,
+    "before_hash": "c3335a0ee0cf2da876656f67b8740e0a",
+    "after_hash": "c3335a0ee0cf2da876656f67b8740e0a",
+    "old_rows_unchanged": true
+  },
+  "new_inquiries": 1,
+  "followups": 0,
+  "new_independent_links": 0,
+  "new_owner_created_external_links": 0,
+  "github_references_are_not_independent": true,
+  "indexing_claimed": false,
+  "qa": {
+    "pages": [
+      {
+        "url": "https://tabobooks.com/blog/boundaries-before-new-relationship",
+        "status": 200,
+        "canonical_ok": true,
+        "description_ok": true,
+        "blogposting": true,
+        "indexable": true,
+        "book_link": true,
+        "complementary_links": 3
+      },
+      {
+        "url": "https://tabobooks.com/blog/love-and-losing-your-identity",
+        "status": 200,
+        "canonical_ok": true,
+        "description_ok": true,
+        "blogposting": true,
+        "indexable": true,
+        "book_link": true,
+        "complementary_links": 3
+      },
+      {
+        "url": "https://tabobooks.com/blog/pressure-to-accept-a-partner",
+        "status": 200,
+        "canonical_ok": true,
+        "description_ok": true,
+        "blogposting": true,
+        "indexable": true,
+        "book_link": true,
+        "complementary_links": 3
+      },
+      {
+        "url": "https://tabobooks.com/blog/respectful-no-in-family-requests",
+        "status": 200,
+        "canonical_ok": true,
+        "description_ok": true,
+        "blogposting": true,
+        "indexable": true,
+        "book_link": true,
+        "complementary_links": 3
+      }
+    ],
+    "navigation": [
+      {
+        "path": "/blog",
+        "status": 200,
+        "slugs_found": [
+          "boundaries-before-new-relationship",
+          "love-and-losing-your-identity",
+          "pressure-to-accept-a-partner",
+          "respectful-no-in-family-requests"
+        ]
+      },
+      {
+        "path": "/blog/sitemap.xml",
+        "status": 200,
+        "slugs_found": [
+          "boundaries-before-new-relationship",
+          "love-and-losing-your-identity",
+          "pressure-to-accept-a-partner",
+          "respectful-no-in-family-requests"
+        ]
+      },
+      {
+        "path": "/robots.txt",
+        "status": 200,
+        "slugs_found": []
+      },
+      {
+        "path": "/books/book7",
+        "status": 200,
+        "slugs_found": []
+      }
+    ]
+  }
+}
