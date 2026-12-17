@@ -9,7 +9,8 @@ document.getElementById('title').textContent=L.title;document.getElementById('pa
 const key=new URLSearchParams(location.search).get('key'),state=document.getElementById('state'),escapeHTML=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const payment=key&&sessionStorage.getItem('taboPayment:'+key);if(payment){const a=document.getElementById('payment');a.href=payment;a.hidden=false}
 /* Payment price display start */
-function renderPricing(price){
+function renderPricing(price,provider='PayPal'){
+    const usdProvider=provider==='Paddle'?'Paddle':'PayPal';
     const box=document.getElementById('paymentSummary');box.hidden=true;
     if(!price || !['USD','EGP','KWD'].includes(price.displayCurrency) || !['USD','EGP'].includes(price.chargeCurrency))return;
     const display=Number(price.displayTotal),charge=Number(price.chargeTotal);
@@ -26,16 +27,16 @@ function renderPricing(price){
     document.getElementById('displayTotal').textContent=kwd?(en?'KWD '+fils.format(display):fils.format(display)+' د.ك'):price.displayCurrency==='USD'?amount.format(display)+' USD':(en?'EGP '+amount.format(display):amount.format(display)+' جنيه');
     const chargeNote=document.getElementById('chargeTotal');chargeNote.hidden=!converted;
     chargeNote.textContent=viaPaypal?
-        (en?'PayPal will charge USD '+amount.format(charge)+'.':'سيتم تحصيل '+amount.format(charge)+' دولار أمريكي عبر PayPal.'):
+        (en?usdProvider+' will charge USD '+amount.format(charge)+'.':'سيتم تحصيل '+amount.format(charge)+' دولار أمريكي عبر '+usdProvider+'.'):
         (en?'Kashier will charge EGP '+amount.format(charge)+'.':'سيتم تحصيل '+amount.format(charge)+' جنيه مصري عبر كاشير.');
     const bankNote=document.getElementById('bankNote');bankNote.hidden=!converted;
     bankNote.textContent=viaPaypal?
-        (en?'This USD amount follows the store\'s international prices; it is not a live conversion of the displayed currency. Your bank or PayPal may charge exchange fees.':'يُحسب المبلغ وفق أسعار المتجر الدولية بالدولار، وليس تحويلًا لحظيًا للعملة المعروضة. قد تُطبق رسوم صرف من البنك أو PayPal.'):
+        (en?'This USD amount follows the store\'s international prices; it is not a live conversion of the displayed currency. Your bank or '+usdProvider+' may charge exchange fees.':'يُحسب المبلغ وفق أسعار المتجر الدولية بالدولار، وليس تحويلًا لحظيًا للعملة المعروضة. قد تُطبق رسوم صرف من البنك أو '+usdProvider+'.'):
         (en?'If your card uses another currency, your bank determines its conversion rate and any fees.':'عند اختلاف عملة بطاقتك، يحدد بنكك سعر التحويل وأي رسوم.');
     box.hidden=false;
 }
 /* Payment price display end */
 let stopped=false,activating=false,activationFailures=0;
 async function activate(){if(activating)return;activating=true;try{const r=await fetch('/api/download-session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key})}),d=await r.json();if(!r.ok||d.ok!==true||!d.success_url)throw Error(d.error||L.device);sessionStorage.removeItem('taboPayment:'+key);activationFailures=0;location.replace(d.success_url)}catch(error){activationFailures++;throw error}finally{activating=false}}
-async function check(){if(!key){state.textContent=L.invalid;return}try{const r=await fetch('/api/order-status?key='+encodeURIComponent(key),{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error||L.failed);document.getElementById('order').textContent=L.number+d.order_id;document.getElementById('books').innerHTML=d.books.map(b=>'<li>'+escapeHTML(b)+'</li>').join('');renderPricing(d.pricing);if(d.status==='PAID'&&d.ready){document.getElementById('payment').hidden=true;state.textContent=L.paid;await activate();stopped=true;return}state.textContent=L.waiting}catch(e){state.textContent=e.message||L.failed;state.classList.add('error')}if(!stopped)setTimeout(check,Math.min(60000,5000*2**Math.min(activationFailures,4)))}check();
+async function check(){if(!key){state.textContent=L.invalid;return}try{const r=await fetch('/api/order-status?key='+encodeURIComponent(key),{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error||L.failed);document.getElementById('order').textContent=L.number+d.order_id;document.getElementById('books').innerHTML=d.books.map(b=>'<li>'+escapeHTML(b)+'</li>').join('');renderPricing(d.pricing,d.paymentMethod);if(d.status==='PAID'&&d.ready){document.getElementById('payment').hidden=true;state.textContent=L.paid;await activate();stopped=true;return}state.textContent=L.waiting}catch(e){state.textContent=e.message||L.failed;state.classList.add('error')}if(!stopped)setTimeout(check,Math.min(60000,5000*2**Math.min(activationFailures,4)))}check();
 </script></body></html>

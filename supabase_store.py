@@ -231,6 +231,15 @@ def apply_paypal_event(order, event, digest):
     return result
 
 
+def apply_paddle_event(order, event, digest):
+    result = request('/rest/v1/rpc/apply_paddle_event', 'POST', {
+        'p_order_id': order['id'], 'p_mode': order['paymentMode'],
+        'p_transaction_id': event['transaction'], 'p_kind': event['kind'],
+        'p_amount': str(event['amount']), 'p_provider_order_id': order['paymobOrderId'], 'p_digest': digest})
+    if not isinstance(result, dict): raise StoreUnavailable()
+    return result
+
+
 def claim_receipt(lease):
     return request('/rest/v1/rpc/claim_order_receipt', 'POST', {'p_lease': lease})
 

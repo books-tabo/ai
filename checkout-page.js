@@ -42,7 +42,7 @@ function renderEmailHelp(){
 }
 async function loadStoreConfig(country=browserCountryHint()){
     const request=++configRequest;
-    configLoaded=false;window.TABO_CHECKOUT_READY=false;storeConfig.paypalAvailable=false;storeConfig.kashierAvailable=false;storeConfig.paymentProvider='';
+    configLoaded=false;window.TABO_CHECKOUT_READY=false;storeConfig.paypalAvailable=false;storeConfig.kashierAvailable=false;storeConfig.paddleAvailable=false;storeConfig.paddleBooks=[];storeConfig.paymentProvider='';
     updateCart();renderPayPalChoice();document.getElementById('countrySelect').disabled=true;
     const notice=document.getElementById('configNotice');notice.hidden=false;notice.textContent=t('loading');
     document.getElementById('retryConfig').hidden=true;
@@ -75,6 +75,7 @@ for(const key of ['name','email','phone']){
 document.getElementById('checkoutPhone').addEventListener('blur',event=>{event.target.value=normalizeCheckoutPhone(event.target.value);});
 document.getElementById('checkoutBtn').addEventListener('click',()=>checkoutWithPaymentLink());
 document.getElementById('paypalCheckoutBtn').addEventListener('click',()=>checkoutWithPaymentLink('paypal'));
+document.getElementById('paddleCheckoutBtn').addEventListener('click',()=>checkoutWithPaymentLink('paddle'));
 window.addEventListener('pageshow',event=>{
     if(!event.persisted)return;
     checkoutInFlight=false;

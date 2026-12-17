@@ -329,7 +329,32 @@ function paypalUsdTotal(){
     return Number.isFinite(amount)&&amount>0?amount:null;
 }
 
+function paddleUsdTotal(){
+    if(!cart.length)return null;
+    if(storeConfig.currency==='USD')return calculatePricing().final;
+    const pricing=storeConfig.paddlePricing;
+    if(pricing?.currency!=='USD'||typeof TaboOfferPricing==='undefined')return null;
+    const amount=TaboOfferPricing.best(cart.map(item=>item.id),pricing).totalMinor/100;
+    return Number.isFinite(amount)&&amount>0?amount:null;
+}
+
+function renderPaddleChoice(){
+    const button=document.getElementById('paddleCheckoutBtn'),note=document.getElementById('paddleCheckoutNote');
+    if(!button||!note)return;
+    const amount=paddleUsdTotal();
+    const available=storeConfig.paymentProvider==='kashier'&&storeConfig.paddleAvailable===true&&
+        Array.isArray(storeConfig.paddleBooks)&&cart.length>0&&
+        cart.every(item=>storeConfig.paddleBooks.includes(item.id))&&amount!==null;
+    button.hidden=note.hidden=!available;
+    button.disabled=checkoutInFlight||!window.TABO_CHECKOUT_READY||!available;
+    button.textContent=(currentLanguage==='en'?'Pay with Paddle in USD':'الدفع عبر Paddle بالدولار')+
+        (amount!==null?' — $'+amount.toFixed(2):'');
+    note.textContent=currentLanguage==='en'?`Paddle will charge USD ${amount?.toFixed(2)||''} for this order.`:
+        `عند اختيار Paddle سيتم تحصيل ${amount?.toFixed(2)||''} دولار أمريكي لهذا الطلب.`;
+}
+
 function renderPayPalChoice(){
+    renderPaddleChoice();
     const button=document.getElementById('paypalCheckoutBtn'),note=document.getElementById('paypalCheckoutNote');
     const card=document.getElementById('checkoutBtn');
     const configured=storeConfig.paymentProvider==='kashier';
@@ -349,15 +374,18 @@ function renderPayPalChoice(){
 }
 
 async function checkoutWithPaymentLink(){
-    const selected=arguments[0]==='paypal'?'paypal':storeConfig.paymentProvider;
+    const selected=['paypal','paddle'].includes(arguments[0])?arguments[0]:storeConfig.paymentProvider;
     if(checkoutInFlight)return;
-    if(!['kashier','paypal'].includes(selected)||storeConfig.paymentProvider!=='kashier'){
+    if(!['kashier','paypal','paddle'].includes(selected)||storeConfig.paymentProvider!=='kashier'){
         checkoutStatus(currentLanguage==='en'?'Reload checkout to update the available payment methods.':'حدّث صفحة الشراء لتحديث وسائل الدفع المتاحة.');
         return;
     }
-    const useQuote=selected!=='paypal'&&needsEgpQuote();
-    const paypalAmount=selected==='paypal'?paypalUsdTotal():null;
-    if(!window.TABO_CHECKOUT_READY||(selected==='paypal'?(storeConfig.paypalAvailable!==true||paypalAmount===null):storeConfig.kashierAvailable!==true)){
+    const useQuote=selected==='kashier'&&needsEgpQuote();
+    const usdAmount=selected==='paypal'?paypalUsdTotal():selected==='paddle'?paddleUsdTotal():null;
+    const providerAvailable=selected==='paddle'?
+        storeConfig.paddleAvailable===true&&usdAmount!==null&&Array.isArray(storeConfig.paddleBooks)&&cart.every(item=>storeConfig.paddleBooks.includes(item.id)):
+        selected==='paypal'?storeConfig.paypalAvailable===true&&usdAmount!==null:storeConfig.kashierAvailable===true;
+    if(!window.TABO_CHECKOUT_READY||!providerAvailable){
         alert(storeConfig.checkoutSupported?t('preview'):t('currencyPending'));
         return;
     }
@@ -376,8 +404,8 @@ async function checkoutWithPaymentLink(){
         if(await refreshCheckoutQuote())checkoutStatus(currentLanguage==='en'?'The EGP amount has been updated. Please review it and press Continue to payment.':'تم تحديث المقابل بالجنيه. راجعه ثم اضغط متابعة الدفع.');
         return;
     }
-    const button=document.getElementById('checkoutBtn'),paypalButton=document.getElementById('paypalCheckoutBtn');
-    checkoutInFlight=true;button.disabled=true;if(paypalButton)paypalButton.disabled=true;
+    const button=document.getElementById('checkoutBtn'),paypalButton=document.getElementById('paypalCheckoutBtn'),paddleButton=document.getElementById('paddleCheckoutBtn');
+    checkoutInFlight=true;button.disabled=true;if(paypalButton)paypalButton.disabled=true;if(paddleButton)paddleButton.disabled=true;
     ['countrySelect','languageToggle','checkoutName','checkoutEmail','checkoutPhone'].forEach(id=>{const field=document.getElementById(id);if(field)field.disabled=true;});
     try {
         const response=await fetch(`${BACKEND_URL}/api/orders`,{
@@ -397,19 +425,20 @@ async function checkoutWithPaymentLink(){
             if(data.code==='INVALID_CUSTOMER'&&data.fields)error.fieldErrors=data.fields;
             throw error;
         }
-        if(selected==='paypal'&&
-                (data.order.currency!=='USD'||Math.round(Number(data.order.total)*100)!==Math.round(paypalAmount*100))){
+        if(['paypal','paddle'].includes(selected)&&
+                (data.order.currency!=='USD'||Math.round(Number(data.order.total)*100)!==Math.round(usdAmount*100))){
             if(typeof loadStoreConfig==='function')await loadStoreConfig();
+            const provider=selected==='paddle'?'Paddle':'PayPal';
             throw new Error(currentLanguage==='en'?
-                'The PayPal USD total has changed. Please review the updated price before paying.':
-                'تغير إجمالي PayPal بالدولار. راجع السعر المحدّث قبل الدفع.');
+                `The ${provider} USD total has changed. Please review the updated price before paying.`:
+                `تغير إجمالي ${provider} بالدولار. راجع السعر المحدّث قبل الدفع.`);
         }
         window.TaboTracking?.track('InitiateCheckout',{content_ids:data.order.items.map(item=>item.id),value:Number(data.order.total),currency:data.order.currency,eventID:data.metaCheckoutEventID});
         const orderId=data.order.id;
         localStorage.setItem('taboLastOrderId',orderId);
         const key=new URL(data.tracking_url,location.origin).searchParams.get('key');
         sessionStorage.setItem('taboPayment:'+key,data.payment_url);
-        try{window.TaboAnalytics?.track('PaymentInfo',{content_ids:data.order.items.map(item=>item.id),value:Number(data.order.total),currency:data.order.currency,payment_type:data.order.paymentMethod|| (selected==='paypal'?'PayPal':'Kashier')});}catch(_){/* Measurement never blocks the payment redirect. */}
+        try{window.TaboAnalytics?.track('PaymentInfo',{content_ids:data.order.items.map(item=>item.id),value:Number(data.order.total),currency:data.order.currency,payment_type:data.order.paymentMethod|| (selected==='paddle'?'Paddle':selected==='paypal'?'PayPal':'Kashier')});}catch(_){/* Measurement never blocks the payment redirect. */}
         window.location.assign(data.payment_url);
     } catch(error){if(error instanceof TypeError)window.TaboErrors?.capture('checkout_request_failed');checkoutInFlight=false;renderPayPalChoice();['countrySelect','languageToggle','checkoutName','checkoutEmail','checkoutPhone'].forEach(id=>{const field=document.getElementById(id);if(field)field.disabled=false;});if(error.fieldErrors)showCheckoutErrors(error.fieldErrors);else checkoutStatus(error.message||t('checkoutError'));}
 }

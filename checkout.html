@@ -43,6 +43,8 @@ button:disabled{opacity:.55;cursor:wait}.payment-details{display:grid;gap:6px;ma
 <div class="payment-methods">
 <button type="button" class="payment-button card-payment" id="checkoutBtn" hidden aria-describedby="chargeCurrencyNote checkoutNotice" disabled>الدفع بالبطاقات والمحافظ و&#x2066;Apple Pay&#x2069;</button>
 <button type="button" class="payment-button paypal-payment" id="paypalCheckoutBtn" aria-describedby="paypalCheckoutNote" hidden>الدفع عبر PayPal بالدولار</button>
+<button type="button" class="payment-button paddle-payment" id="paddleCheckoutBtn" aria-describedby="paddleCheckoutNote" hidden>الدفع عبر Paddle بالدولار</button>
+<p id="paddleCheckoutNote" class="payment-note" hidden></p>
 </div>
 <div class="payment-details">
 <p id="checkoutStatus" class="checkout-status" role="alert" hidden></p>

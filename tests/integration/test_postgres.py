@@ -1,5 +1,6 @@
 """Real PostgreSQL, independent connections. Refuses non-local/non-test databases."""
 import concurrent.futures,json,os,subprocess,sys,threading,unittest
+from decimal import Decimal
 import app
 from pathlib import Path
 
@@ -24,12 +25,75 @@ class PostgresTests(unittest.TestCase):
 
     def setUp(self):
         with self.connect() as c:
-            c.execute('TRUNCATE public.meta_conversion_outbox,public.order_book_emails,public.store_checkout_reminders,public.store_reminder_optouts,public.store_catalog_history,public.store_catalog_covers,public.owner_order_sources,public.owner_store_sessions,public.owner_dashboard_logins,public.order_help_messages,public.order_help_challenges,public.order_receipts,public.paypal_payment_events,public.reader_comment_subscribers,public.book_comments,public.payment_events,public.order_downloads,public.book_ratings,public.orders,public.book_stats,public.owner_promoter_links')
+            c.execute('TRUNCATE public.paddle_payment_events,public.meta_conversion_outbox,public.order_book_emails,public.store_checkout_reminders,public.store_reminder_optouts,public.store_catalog_history,public.store_catalog_covers,public.owner_order_sources,public.owner_store_sessions,public.owner_dashboard_logins,public.order_help_messages,public.order_help_challenges,public.order_receipts,public.paypal_payment_events,public.reader_comment_subscribers,public.book_comments,public.payment_events,public.order_downloads,public.book_ratings,public.orders,public.book_stats,public.owner_promoter_links')
             c.execute("UPDATE public.store_catalog_state SET published='{}'::jsonb,draft='{}'::jsonb,revision=0,draft_revision=0,reminders_enabled=true,published_at=NULL WHERE id")
             c.execute("INSERT INTO public.book_stats(book_id,file_size_bytes) SELECT book_id,1234 FROM unnest(%s::text[]) AS book_id", (list(app.BOOKS),))
             c.execute("INSERT INTO public.orders(id,status,items,total,status_key,transaction_id,paid_at,payment_method,payment_mode,paymob_order_id,download_session_hash,download_device_hash,download_session_expires_at,buyer) VALUES('TABO-0000000000000001','PAID',%s,199,%s,'TX-SYNTHETIC',now(),'Kashier','test','synthetic-session',%s,%s,now()+interval '1 hour',%s)",
                       (json.dumps([{'id':book_id} for book_id in app.BOOKS]),'1'*64,'a'*64,'b'*64,json.dumps({'name':'Synthetic','phone':'01000000000'})))
 
+
+    def paddle_order(self, number=80):
+        oid=f'TABO-{number:016X}'; provider='txn_'+f'{number:026x}'
+        with self.connect() as c:
+            c.execute("INSERT INTO public.orders(id,items,total,currency,payment_method,status_key,payment_mode,paymob_order_id,buyer,checkout_session_hash) VALUES(%s,%s,4.99,'USD','Paddle',%s,'test',%s,%s,%s)",
+                      (oid,json.dumps([{'id':'book25','name':'Synthetic PDF'}]),f'{number:064x}',provider,
+                       json.dumps({'name':'Synthetic buyer','phone':'01000000000'}),f'{number+1000:064x}'))
+        return oid,provider
+
+    def paddle_event(self, oid, provider, kind='paid', amount=4.99, mode='test'):
+        return self.owner_rpc('apply_paddle_event',oid,mode,provider,kind,Decimal(str(amount)),provider,'d'*64)
+
+    def test_paddle_concurrent_retries_commit_one_payment_and_keep_kashier_intact(self):
+        oid,provider=self.paddle_order()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results=list(pool.map(lambda _:self.paddle_event(oid,provider),range(12)))
+        self.assertTrue(all(result['ok'] for result in results))
+        self.assertEqual(sum(not result['duplicate'] for result in results),1)
+        with self.connect() as c:
+            self.assertEqual(c.execute('SELECT status,transaction_id FROM public.orders WHERE id=%s',(oid,)).fetchone(),('PAID',provider))
+            self.assertEqual(c.execute('SELECT count(*) FROM public.paddle_payment_events').fetchone()[0],1)
+            self.assertEqual(c.execute("SELECT status,payment_method FROM public.orders WHERE id='TABO-0000000000000001'").fetchone(),('PAID','Kashier'))
+
+    def test_paddle_refund_before_or_after_paid_is_terminal_and_revokes_sessions(self):
+        for number,sequence in ((80,('paid','review_notice','paid')),(81,('review_notice','paid'))):
+            oid,provider=self.paddle_order(number)
+            for kind in sequence:self.assertTrue(self.paddle_event(oid,provider,kind)['ok'])
+            with self.connect() as c:
+                self.assertEqual(c.execute('SELECT status,checkout_session_hash,download_session_hash,download_token FROM public.orders WHERE id=%s',(oid,)).fetchone(),('REVIEW',None,None,None))
+            self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','a'*64,'b'*64,1)['allowed'])
+
+    def test_paddle_mismatched_mode_amount_reference_and_cross_order_reuse_never_grant(self):
+        oid,provider=self.paddle_order()
+        self.assertFalse(self.paddle_event(oid,provider,amount=1)['ok'])
+        self.assertFalse(self.paddle_event(oid,provider,mode='live')['ok'])
+        other,other_provider=self.paddle_order(81)
+        self.assertFalse(self.paddle_event(other,provider)['ok'])
+        self.assertFalse(self.paddle_event(oid,other_provider)['ok'])
+        with self.connect() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM public.paddle_payment_events').fetchone()[0],0)
+            self.assertEqual(c.execute('SELECT status FROM public.orders WHERE id=%s',(oid,)).fetchone()[0],'PENDING')
+
+    def test_paddle_preserves_device_binding_two_downloads_and_replay_does_not_reset_usage(self):
+        oid,provider=self.paddle_order();self.assertTrue(self.paddle_event(oid,provider)['ok'])
+        with self.connect() as c:
+            c.execute("UPDATE public.orders SET download_session_hash=%s,download_device_hash=%s,download_session_expires_at=now()+interval '1 hour' WHERE id=%s",('e'*64,'f'*64,oid))
+        self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','0'*64,'f'*64,1)['allowed'])
+        self.assertTrue(self.owner_rpc('claim_order_download',oid,'book25','e'*64,'f'*64,1)['allowed'])
+        self.assertTrue(self.owner_rpc('claim_order_download',oid,'book25','e'*64,'f'*64,1)['allowed'])
+        self.assertTrue(self.paddle_event(oid,provider)['duplicate'])
+        self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','e'*64,'f'*64,1)['allowed'])
+
+    def test_paddle_journal_is_private_and_only_the_backend_can_call_its_rpc(self):
+        signature='public.apply_paddle_event(text,text,text,text,numeric,text,text)'
+        with self.connect() as c:
+            self.assertTrue(c.execute("SELECT relrowsecurity FROM pg_class WHERE oid='public.paddle_payment_events'::regclass").fetchone()[0])
+            for role in ('anon','authenticated'):
+                for privilege in ('SELECT','INSERT','UPDATE','DELETE'):
+                    self.assertFalse(c.execute('SELECT has_table_privilege(%s,%s,%s)',(role,'public.paddle_payment_events',privilege)).fetchone()[0])
+                self.assertFalse(c.execute('SELECT has_function_privilege(%s,%s,\'EXECUTE\')',(role,signature)).fetchone()[0])
+            for privilege in ('INSERT','UPDATE','DELETE'):
+                self.assertFalse(c.execute('SELECT has_table_privilege(\'service_role\',%s,%s)',('public.paddle_payment_events',privilege)).fetchone()[0])
+            self.assertTrue(c.execute('SELECT has_function_privilege(\'service_role\',%s,\'EXECUTE\')',(signature,)).fetchone()[0])
 
     def recovery_order(self,number=2,consent=True,mode='live'):
         oid=self.receipt_order(number,mode=mode)
