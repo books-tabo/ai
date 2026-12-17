@@ -1,5 +1,6 @@
 """Real PostgreSQL, independent connections. Refuses non-local/non-test databases."""
 import concurrent.futures,json,os,subprocess,sys,threading,unittest
+from decimal import Decimal
 import app
 from pathlib import Path
 
@@ -40,7 +41,7 @@ class PostgresTests(unittest.TestCase):
         return oid,provider
 
     def paddle_event(self, oid, provider, kind='paid', amount=4.99, mode='test'):
-        return self.owner_rpc('apply_paddle_event',oid,mode,provider,kind,amount,provider,'d'*64)
+        return self.owner_rpc('apply_paddle_event',oid,mode,provider,kind,Decimal(str(amount)),provider,'d'*64)
 
     def test_paddle_concurrent_retries_commit_one_payment_and_keep_kashier_intact(self):
         oid,provider=self.paddle_order()

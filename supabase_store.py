@@ -235,7 +235,7 @@ def apply_paddle_event(order, event, digest):
     result = request('/rest/v1/rpc/apply_paddle_event', 'POST', {
         'p_order_id': order['id'], 'p_mode': order['paymentMode'],
         'p_transaction_id': event['transaction'], 'p_kind': event['kind'],
-        'p_amount': event['amount'], 'p_provider_order_id': order['paymobOrderId'], 'p_digest': digest})
+        'p_amount': str(event['amount']), 'p_provider_order_id': order['paymobOrderId'], 'p_digest': digest})
     if not isinstance(result, dict): raise StoreUnavailable()
     return result
 
