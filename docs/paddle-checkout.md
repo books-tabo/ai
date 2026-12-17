@@ -37,7 +37,11 @@ Existing payment choices remain available for the rest of the store.
 4. Set the approved default payment link to
    `https://tabobooks.com/paddle-checkout.html`. The ordinary customer link
    includes a private status key and additionally requires the existing
-   checkout-session cookie. A bare `_ptxn` query cannot start this page.
+   checkout-session cookie. Paddle's default `_ptxn` link resolves through
+   the same server check and also requires that original cookie; a transaction
+   ID alone cannot expose the pending-order link or start checkout. After
+   verification the URL is normalized before SDK initialization to avoid
+   opening the checkout twice.
 5. Test actual sandbox checkout, signed event delivery and safe refund/dispute
    handling with synthetic PDFs. Set `TABO_PADDLE_CAPABILITY_VERIFIED=1` only
    after these external sandbox checks, rather than inferring it from mocks.
@@ -66,7 +70,9 @@ The order snapshots the Paddle product IDs in its existing pricing-quote JSON.
 Editing the active mappings therefore cannot silently rebind an older payment.
 Before granting access, the authenticated API response must match the saved
 transaction, order reference, product IDs, quantities, prices, USD total,
-one-time billing, e-book category and captured payments. Adjustments suspend
+one-time billing, e-book category and captured payments. Verified customer
+credit plus captured cash must settle exactly the saved total, with zero
+remaining balance and no additional credit generated. Adjustments suspend
 access for review. Browser events merely return to the pending page.
 
 The webhook verifies HMAC-SHA256 against the original bounded request bytes,

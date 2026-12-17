@@ -842,10 +842,14 @@ class Handler(BaseHTTPRequestHandler):
             if route == '/api/paddle/session':
                 if not store.ready() or not paddle_checkout.configured():
                     return self.respond(503, {'ok': False, 'error': 'Paddle checkout unavailable'})
-                key = data.get('key')
-                if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
+                key, transaction = data.get('key'), data.get('transactionId')
+                if set(data) == {'key'} and isinstance(key, str) and re.fullmatch(r'[0-9a-f]{64}', key):
+                    order = store.find('status_key', key)
+                elif (set(data) == {'transactionId'} and isinstance(transaction, str) and
+                      paddle_checkout.TRANSACTION.fullmatch(transaction)):
+                    order = store.find('paymob_order_id', transaction)
+                else:
                     return self.respond(403, {'ok': False, 'error': 'Invalid checkout session'})
-                order = store.find('status_key', key)
                 if (not order or order.get('paymentMethod') != 'Paddle' or
                         order.get('paymentMode') != paddle_checkout.mode() or
                         order.get('status') not in ('PENDING', 'PAID') or not order.get('checkoutSessionHash')):
@@ -853,10 +857,13 @@ class Handler(BaseHTTPRequestHandler):
                 cookie = self.cookie(checkout_cookie_name(order['id']))
                 if not cookie or not hmac.compare_digest(hash_secret(cookie), order['checkoutSessionHash']):
                     return self.respond(403, {'ok': False, 'error': 'Invalid checkout session'})
+                key, identifier = order.get('statusKey'), order.get('paymobOrderId', '')
+                if (not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key) or
+                        not isinstance(identifier, str) or not paddle_checkout.TRANSACTION.fullmatch(identifier)):
+                    return self.respond(403, {'ok': False, 'error': 'Invalid checkout session'})
                 result = {'ok': True, 'paid': order['status'] == 'PAID',
-                          'returnUrl': '/pending.html?key=' + key}
+                          'transactionId': identifier, 'returnUrl': '/pending.html?key=' + key}
                 if order['status'] == 'PENDING':
-                    identifier = order.get('paymobOrderId', '')
                     if (not paddle_ready('USD') or not paddle_checkout.eligible([x['id'] for x in order['items']]) or
                             not isinstance(identifier, str) or not paddle_checkout.TRANSACTION.fullmatch(identifier)):
                         return self.respond(503, {'ok': False, 'error': 'Paddle checkout unavailable'})

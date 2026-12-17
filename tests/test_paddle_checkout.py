@@ -43,7 +43,9 @@ def remote(o=None, status='completed'):
                 'trial_period': None, 'tax_mode': 'internal',
                 'unit_price': {'amount': str(amount), 'currency_code': 'USD'}}}
                       for _, pid, amount in paddle.priced_products(o)],
-            'details': {'totals': {'total': str(paddle.amount_minor(o['total'])), 'currency_code': 'USD', 'discount': '0'},
+            'details': {'totals': {'total': str(paddle.amount_minor(o['total'])), 'currency_code': 'USD', 'discount': '0',
+                                   'credit': '0', 'grand_total': str(paddle.amount_minor(o['total'])),
+                                   'balance': '0', 'credit_to_balance': '0'},
                         'line_items': [{'product': {'id': pid, 'tax_category': 'ebooks'}}
                                        for _, pid, _ in paddle.priced_products(o)]},
             'payments': [{'payment_attempt_id': 'synthetic-capture', 'status': 'captured',
@@ -117,6 +119,19 @@ class PaddleClientTests(unittest.TestCase):
                     with self.assertRaises(paddle.PaymentMismatch): paddle.reconcile(order())
         with patch.object(paddle, 'api', return_value=remote()):
             self.assertEqual(paddle.reconcile(order()), {'transaction': PID, 'kind': 'paid', 'amount': 4.99})
+
+    def test_credit_balance_and_cash_captures_must_settle_the_full_saved_total(self):
+        for credit in (200, 499):
+            data = remote(); cash_due = 499 - credit
+            data['details']['totals'].update(credit=str(credit), grand_total=str(cash_due))
+            data['payments'] = ([{**data['payments'][0], 'amount': str(cash_due)}] if cash_due else [])
+            with patch.object(paddle, 'api', return_value=data):
+                self.assertEqual(paddle.reconcile(order())['kind'], 'paid')
+        for change in ({'credit': '500'}, {'credit': '-1'}, {'credit': 'NaN'}, {'credit': '1'},
+                       {'grand_total': '0'}, {'balance': '1'}, {'credit_to_balance': '1'}):
+            data = remote(); data['details']['totals'].update(change)
+            with patch.object(paddle, 'api', return_value=data):
+                with self.assertRaises(paddle.PaymentMismatch): paddle.reconcile(order())
 
     def test_saved_product_binding_survives_configuration_changes(self):
         with patch.dict(os.environ, {'PADDLE_SANDBOX_PRODUCT_IDS': json.dumps({'book25': 'pro_' + '9' * 26})}), \
@@ -228,6 +243,18 @@ class PaddleHTTPTests(HTTPCase):
         with patch.object(app.store, 'find') as lookup, patch.object(app.store, 'apply_paddle_event') as journal:
             self.assertEqual(self.post('/api/paddle/webhook', body, headers)[0], 401)
             lookup.assert_not_called(); journal.assert_not_called()
+
+    def test_default_payment_link_transaction_requires_its_original_browser_cookie(self):
+        self.install(order())
+        body = {'transactionId': PID}
+        cookie = {'Cookie': app.checkout_cookie_name(order()['id']) + '=synthetic-browser-secret'}
+        with patch.object(app, 'paddle_ready', return_value=True):
+            self.assertEqual(self.post('/api/paddle/session', body)[0], 403)
+            self.assertEqual(self.post('/api/paddle/session', {**body, 'key': order()['statusKey']}, cookie)[0], 403)
+            status, result, _ = self.post('/api/paddle/session', body, cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(result['transactionId'], PID)
+        self.assertEqual(result['returnUrl'], '/pending.html?key=' + order()['statusKey'])
 
     def test_only_server_verified_completed_payments_reach_the_atomic_journal(self):
         self.install(order()); body = event(); _, headers = signed(body)

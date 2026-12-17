@@ -37,7 +37,7 @@ class PostgresTests(unittest.TestCase):
         with self.connect() as c:
             c.execute("INSERT INTO public.orders(id,items,total,currency,payment_method,status_key,payment_mode,paymob_order_id,buyer,checkout_session_hash) VALUES(%s,%s,4.99,'USD','Paddle',%s,'test',%s,%s,%s)",
                       (oid,json.dumps([{'id':'book25','name':'Synthetic PDF'}]),f'{number:064x}',provider,
-                       json.dumps({'name':'Synthetic buyer','phone':'01000000000'}),'c'*64))
+                       json.dumps({'name':'Synthetic buyer','phone':'01000000000'}),f'{number+1000:064x}'))
         return oid,provider
 
     def paddle_event(self, oid, provider, kind='paid', amount=4.99, mode='test'):
@@ -76,12 +76,12 @@ class PostgresTests(unittest.TestCase):
     def test_paddle_preserves_device_binding_two_downloads_and_replay_does_not_reset_usage(self):
         oid,provider=self.paddle_order();self.assertTrue(self.paddle_event(oid,provider)['ok'])
         with self.connect() as c:
-            c.execute("UPDATE public.orders SET download_session_hash=%s,download_device_hash=%s,download_session_expires_at=now()+interval '1 hour' WHERE id=%s",('a'*64,'b'*64,oid))
-        self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','0'*64,'b'*64,1)['allowed'])
-        self.assertTrue(self.owner_rpc('claim_order_download',oid,'book25','a'*64,'b'*64,1)['allowed'])
-        self.assertTrue(self.owner_rpc('claim_order_download',oid,'book25','a'*64,'b'*64,1)['allowed'])
+            c.execute("UPDATE public.orders SET download_session_hash=%s,download_device_hash=%s,download_session_expires_at=now()+interval '1 hour' WHERE id=%s",('e'*64,'f'*64,oid))
+        self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','0'*64,'f'*64,1)['allowed'])
+        self.assertTrue(self.owner_rpc('claim_order_download',oid,'book25','e'*64,'f'*64,1)['allowed'])
+        self.assertTrue(self.owner_rpc('claim_order_download',oid,'book25','e'*64,'f'*64,1)['allowed'])
         self.assertTrue(self.paddle_event(oid,provider)['duplicate'])
-        self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','a'*64,'b'*64,1)['allowed'])
+        self.assertFalse(self.owner_rpc('claim_order_download',oid,'book25','e'*64,'f'*64,1)['allowed'])
 
     def test_paddle_journal_is_private_and_only_the_backend_can_call_its_rpc(self):
         signature='public.apply_paddle_event(text,text,text,text,numeric,text,text)'

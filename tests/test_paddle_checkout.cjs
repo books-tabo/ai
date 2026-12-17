@@ -22,13 +22,14 @@ async function page(changes={},options={}){
  const nodes=new Map(),calls=[],redirects=[],initialized=[],opened=[],environments=[];
  const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',hidden:true});return nodes.get(id)};
  const session={ok:true,paid:false,mode:'test',currency:'USD',total:4.99,clientToken:'test_synthetic_client_token',transactionId:transaction,email:'fixture@example.invalid',returnUrl:'/pending.html?key='+key,...changes};
- const location={origin:'https://synthetic.invalid',hostname:options.host||'synthetic.invalid',search:'?key='+(options.key||key),assign:url=>redirects.push(url)};
+ const replaced=[];
+ const location={origin:'https://synthetic.invalid',hostname:options.host||'synthetic.invalid',pathname:'/paddle-checkout.html',search:options.search??('?key='+(options.key||key)),assign:url=>redirects.push(url)};
  const context={document:{documentElement:{},getElementById:node},localStorage:{getItem:()=> 'ar'},location,
-  URL,URLSearchParams,AbortController,setTimeout:()=>1,clearTimeout(){},
+  URL,URLSearchParams,AbortController,setTimeout:()=>1,clearTimeout(){},history:{replaceState:(_,__,url)=>replaced.push(url)},
   fetch:async(url,init)=>{calls.push({url,init});return {ok:true,json:async()=>session}},
   window:{Paddle:options.noSdk?undefined:{Environment:{set:name=>environments.push(name)},Initialize:config=>initialized.push(config),Checkout:{open:config=>opened.push(config)}}}};
  vm.createContext(context);vm.runInContext(fs.readFileSync('paddle-checkout.js','utf8'),context);await flush();await flush();
- return {nodes,calls,redirects,initialized,opened,environments,node};
+ return {nodes,calls,redirects,initialized,opened,environments,node,replaced};
 }
 (async()=>{
  {
@@ -77,6 +78,15 @@ async function page(changes={},options={}){
   p.initialized[0].eventCallback({name:'checkout.completed'});
   assert.deepEqual(p.redirects,['https://synthetic.invalid/pending.html?key='+key]);
   assert.equal(p.calls.length,1); // A browser completion cannot issue downloads or mark an order paid.
+ }
+ {
+  const p=await page({}, {search:'?_ptxn='+transaction});
+  assert.equal(JSON.parse(p.calls[0].init.body).transactionId,transaction);
+  assert.deepEqual(p.replaced,['/paddle-checkout.html?key='+key]);
+  assert.equal(p.initialized.length,1);assert.equal(p.opened.length,1);
+  const invalid=await page({}, {search:'?_ptxn='+transaction+'&key='+key});assert.equal(invalid.calls.length,0);
+  const mismatch=await page({transactionId:'txn_'+'b'.repeat(26)}, {search:'?_ptxn='+transaction});
+  assert.equal(mismatch.initialized.length,0);assert.equal(mismatch.opened.length,0);
  }
  {
   for(const changes of [{returnUrl:'https://evil.invalid/pending.html?key='+key},{transactionId:'txn_invalid'},

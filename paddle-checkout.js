@@ -6,17 +6,19 @@
     document.documentElement.lang=en?'en':'ar';document.documentElement.dir=en?'ltr':'rtl';
     const status=document.getElementById('paddleStatus'),amount=document.getElementById('paddleAmount');
     const back=document.getElementById('paddleReturn');
-    const key=new URLSearchParams(location.search).get('key');
+    const params=new URLSearchParams(location.search),key=params.get('key'),transaction=params.get('_ptxn');
     const unavailable=()=>{status.textContent=en?'Paddle checkout is temporarily unavailable. Return to your cart or check your order status.':'الدفع عبر Paddle غير متاح مؤقتًا. ارجع للسلة أو تابع حالة طلبك.';};
-    if(!/^[a-f0-9]{64}$/.test(key||'')){unavailable();return;}
+    if((key&&transaction)||!(key?/^[a-f0-9]{64}$/.test(key):/^txn_[a-z0-9]{26}$/.test(transaction||''))){unavailable();return;}
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),10000);
     try{
         const response=await fetch('/api/paddle/session',{method:'POST',cache:'no-store',signal:controller.signal,
-            headers:{'Content-Type':'application/json'},body:JSON.stringify({key})});
+            headers:{'Content-Type':'application/json'},body:JSON.stringify(key?{key}:{transactionId:transaction})});
         const session=await response.json();
         if(!response.ok||session.ok!==true)throw Error();
         const target=new URL(session.returnUrl,location.origin);
-        if(target.origin!==location.origin||target.pathname!=='/pending.html'||target.searchParams.get('key')!==key)throw Error();
+        const sessionKey=target.searchParams.get('key');
+        if(target.origin!==location.origin||target.pathname!=='/pending.html'||!/^[a-f0-9]{64}$/.test(sessionKey||'')||
+           (key&&sessionKey!==key)||(transaction&&session.transactionId!==transaction))throw Error();
         back.href=target.href;back.textContent=en?'Check order status':'متابعة حالة الطلب';back.hidden=false;
         if(session.paid===true){location.assign(target.href);return;}
         if(!['live','test'].includes(session.mode)||session.currency!=='USD'||
@@ -27,6 +29,9 @@
             if(['tabobooks.com','www.tabobooks.com','tabo-books-preview.onrender.com'].includes(location.hostname))throw Error();
             window.Paddle.Environment.set('sandbox');
         }
+        // Paddle auto-opens _ptxn during Initialize. Normalize after the
+        // cookie-bound server check so Checkout.open runs exactly once.
+        if(transaction)history.replaceState(null,'',location.pathname+'?key='+sessionKey);
         amount.textContent=en?`Amount charged: USD ${Number(session.total).toFixed(2)}`:`المبلغ المطلوب: ${Number(session.total).toFixed(2)} دولار أمريكي`;
         window.Paddle.Initialize({token:session.clientToken,
             checkout:{settings:{displayMode:'overlay',theme:'dark',locale:en?'en':'ar',allowLogout:false,

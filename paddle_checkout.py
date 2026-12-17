@@ -247,6 +247,11 @@ def reconcile(order):
     expected = str(amount_minor(order['total']))
     if totals.get('total') != expected or totals.get('currency_code') != 'USD' or totals.get('discount') != '0':
         raise PaymentMismatch('Paid total mismatch')
+    credit, cash_due = totals.get('credit'), totals.get('grand_total')
+    if (not all(isinstance(value, str) and re.fullmatch(r'[0-9]{1,16}', value) for value in (credit, cash_due)) or
+            int(credit) > int(expected) or int(cash_due) != int(expected) - int(credit) or
+            totals.get('balance') != '0' or totals.get('credit_to_balance') != '0'):
+        raise PaymentMismatch('Credit and balance mismatch')
     lines = data.get('details', {}).get('line_items')
     approved = {pid for _, pid, _ in priced_products(order)}
     if (not isinstance(lines, list) or len(lines) != len(approved) or
@@ -258,10 +263,10 @@ def reconcile(order):
                 payment.get('status') == 'captured'] if isinstance(payments, list) else []
     try:
         references = [p['payment_attempt_id'] for p in captured]
-        if (not captured or any(not isinstance(ref, str) or not ref for ref in references) or
+        if (not isinstance(payments, list) or any(not isinstance(ref, str) or not ref for ref in references) or
                 len(set(references)) != len(references) or
                 any(not isinstance(p.get('amount'), str) or not p['amount'].isdigit() for p in captured) or
-                sum(int(p['amount']) for p in captured) != int(expected)):
+                sum(int(p['amount']) for p in captured) != int(cash_due)):
             raise ValueError()
     except (KeyError, ValueError, TypeError):
         raise PaymentMismatch('Capture proof mismatch') from None
