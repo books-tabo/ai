@@ -3,6 +3,7 @@ import json, os, re, secrets, hmac, hashlib, ipaddress, threading, time, unicode
 import media_sandbox
 import reader_comments
 import paypal_checkout
+import paddle_checkout
 import checkout_fields
 import order_receipts
 import book_emails
@@ -97,6 +98,8 @@ POST_LIMITS = {
     '/api/autoseo/webhook': (60, 60),
     '/api/paypal/capture': (12, 600),
     '/api/paypal/webhook': (180, 60),
+    '/api/paddle/session': (30, 600),
+    '/api/paddle/webhook': (180, 60),
     '/api/ratings': (12, 600),
     '/api/book-comments': (5, 600),
     '/api/orders': (6, 600),
@@ -230,6 +233,8 @@ def checkout_provider_ready(provider, currency):
     """Each gateway has its own readiness; buyer country only selects prices."""
     if provider == 'paypal':
         return paypal_ready('USD')
+    if provider == 'paddle':
+        return paddle_ready('USD')
     return (provider == 'kashier' and payment_provider() == 'kashier'
             and checkout_ready() and payment_currency_supported(currency))
 
@@ -238,7 +243,10 @@ def checkout_catalog_revision(country, at):
     # Bind carts to the current currency policy and the currency shown to the buyer.
     currency = localization.COUNTRIES[country]['currency']
     revision = book_promotion.revision(store_catalog.revision(), at, currency)
-    return f'{revision}:egp-usd:{currency}:{catalog.PRICING_VERSION}:dual-payments-v2'
+    revision = f'{revision}:egp-usd:{currency}:{catalog.PRICING_VERSION}:dual-payments-v2'
+    if paddle_ready('USD'):
+        revision += ':paddle-v1:' + paddle_checkout.catalog_revision()
+    return revision
 
 def paypal_ready(currency):
     checks=checkout_readiness()
@@ -252,6 +260,20 @@ def record_paypal_event(order,event,proof):
     if result.get('ok') is not True:
         raise store.StoreUnavailable()
     return result.get('status')=='PAID'
+
+
+def paddle_ready(currency):
+    checks = checkout_readiness()
+    required = ('checkout_enabled', 'persistent_storage_confirmed', 'supabase_configured',
+                'originals_verified', 'session_binding_key_configured', 'public_url_valid')
+    return all(checks[key] for key in required) and paddle_checkout.available(currency)
+
+
+def record_paddle_event(order, event, proof):
+    result = store.apply_paddle_event(order, event, hashlib.sha256(proof).hexdigest())
+    if result.get('ok') is not True:
+        raise store.StoreUnavailable()
+    return result.get('status') == 'PAID'
 
 
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -590,10 +612,16 @@ class Handler(BaseHTTPRequestHandler):
             sentry_config=getattr(self,'_sentry_config',None)
             sentry_scripts=' https://browser.sentry-cdn.com' if sentry_config else ''
             sentry_connect=' '+sentry_config['ingest'] if sentry_config else ''
+            paddle_page = urlparse(self.path).path == '/paddle-checkout.html' and paddle_checkout.configured()
+            paddle_origins = paddle_checkout.browser_origins() if paddle_page else {}
+            paddle_scripts = ' ' + paddle_origins['script'] if paddle_page else ''
+            paddle_connect = ' ' + paddle_origins['connect'] if paddle_page else ''
+            if paddle_page:
+                google_frames = paddle_origins['frame'] + ((' ' + google_frames) if google_enabled else '')
             self.send_header('Content-Security-Policy',
-                "default-src 'self'; script-src 'nonce-"+nonce+"'"+meta_scripts+google_scripts+snap_scripts+sentry_scripts+"; "
+                "default-src 'self'; script-src 'nonce-"+nonce+"'"+meta_scripts+google_scripts+snap_scripts+sentry_scripts+paddle_scripts+"; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' https://i.ibb.co data:"+meta_images+google_images+snap_endpoints+"; "
-                "connect-src 'self'"+meta_connect+google_connect+snap_endpoints+sentry_connect+"; font-src 'self' data:; object-src 'none'; base-uri 'none'; "
+                "connect-src 'self'"+meta_connect+google_connect+snap_endpoints+sentry_connect+paddle_connect+"; font-src 'self' data:; object-src 'none'; base-uri 'none'; "
                 "frame-ancestors 'none'; frame-src "+google_frames+"; form-action 'self'; worker-src 'none'; "
                 "upgrade-insecure-requests")
         else:
@@ -690,7 +718,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('Content-Type must be application/json')
         size=int(self.headers.get('Content-Length','0'))
         if size<1 or size>maximum: raise ValueError('Invalid request size')
-        data=json.loads(self.rfile.read(size))
+        raw = self.rfile.read(size)
+        if len(raw) != size: raise ValueError('Incomplete JSON body')
+        if urlparse(self.path).path == '/api/paddle/webhook':
+            self._paddle_raw = raw
+        data=json.loads(raw)
         if not isinstance(data,dict): raise ValueError('Invalid JSON object')
         return data
     def html(self, filename, extra_headers=None, public_path=None):
@@ -706,7 +738,7 @@ class Handler(BaseHTTPRequestHandler):
                     **{key:book[key] for key in ('fixedPrices','bundleEligible','previewEnabled') if key in book}}
                    for bid,book in seo.current_books().items()]
             source=source.replace('__CHECKOUT_BOOKS__',seo.safe_json(books))
-        for asset in ('checkout-core.js','checkout-page.js','offer-pricing.js','order-help.js','admin-dashboard.js','admin-store.js','checkout-recovery.js','book-sharing.js','download-progress.js','admin-tools.js'):
+        for asset in ('checkout-core.js','checkout-page.js','paddle-checkout.js','offer-pricing.js','order-help.js','admin-dashboard.js','admin-store.js','checkout-recovery.js','book-sharing.js','download-progress.js','admin-tools.js'):
             if 'src="/'+asset+'"' in source:
                 version=hashlib.sha256((ROOT/asset).read_bytes()).hexdigest()[:12]
                 source=source.replace('src="/'+asset+'"','src="/'+asset+'?v='+version+'"')
@@ -763,7 +795,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         for name,value in (extra_headers or {}).items():
             self.send_header(name,value)
-        if filename in ('checkout.html','pending.html','success.html','preview.html','paypal-return.html','order-help.html','admin-dashboard.html','checkout-recovery.html'):
+        if filename in ('checkout.html','pending.html','success.html','preview.html','paypal-return.html','paddle-checkout.html','order-help.html','admin-dashboard.html','checkout-recovery.html'):
             self.send_header('X-Robots-Tag','noindex, nofollow, noarchive')
         self.send_header('Content-Length',str(len(payload))); self.end_headers(); self.wfile.write(payload)
 
@@ -799,13 +831,64 @@ class Handler(BaseHTTPRequestHandler):
             if not self.enforce_rate_limit(route,'POST'): return
             if route == autoseo.ENDPOINT:
                 return self.autoseo_webhook()
-            if (route in ('/api/meta/events','/api/paypal/capture','/api/book-comments','/api/ratings','/api/orders','/api/checkout-quote','/api/download-session') or route.startswith(('/api/order-help/','/api/admin-dashboard/','/api/store-insights/','/api/checkout-reminders/')) or
+            if (route in ('/api/meta/events','/api/paypal/capture','/api/paddle/session','/api/book-comments','/api/ratings','/api/orders','/api/checkout-quote','/api/download-session') or route.startswith(('/api/order-help/','/api/admin-dashboard/','/api/store-insights/','/api/checkout-reminders/')) or
                     re.fullmatch(r'/api/download/book[1-9][0-9]*',route)) and not self.same_origin_browser_request():
                 return self.respond(403,{'ok':False,'error':'Cross-site request blocked'})
             if route=='/api/admin-dashboard/catalog/cover':
                 if not owner_dashboard.enabled() or not store_catalog.enabled() or not owner_dashboard.authenticated(self.cookie(owner_dashboard.COOKIE),self.device_hash()):
                     return self.respond(403,{'error':'سجّل الدخول أولًا.'})
-            data=self.read_json(2_200_000 if route=='/api/admin-dashboard/catalog/cover' else 131_072)
+            data=self.read_json(2_200_000 if route=='/api/admin-dashboard/catalog/cover' else
+                                262_144 if route == '/api/paddle/webhook' else 131_072)
+            if route == '/api/paddle/session':
+                if not store.ready() or not paddle_checkout.configured():
+                    return self.respond(503, {'ok': False, 'error': 'Paddle checkout unavailable'})
+                key = data.get('key')
+                if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
+                    return self.respond(403, {'ok': False, 'error': 'Invalid checkout session'})
+                order = store.find('status_key', key)
+                if (not order or order.get('paymentMethod') != 'Paddle' or
+                        order.get('paymentMode') != paddle_checkout.mode() or
+                        order.get('status') not in ('PENDING', 'PAID') or not order.get('checkoutSessionHash')):
+                    return self.respond(403, {'ok': False, 'error': 'Invalid checkout session'})
+                cookie = self.cookie(checkout_cookie_name(order['id']))
+                if not cookie or not hmac.compare_digest(hash_secret(cookie), order['checkoutSessionHash']):
+                    return self.respond(403, {'ok': False, 'error': 'Invalid checkout session'})
+                result = {'ok': True, 'paid': order['status'] == 'PAID',
+                          'returnUrl': '/pending.html?key=' + key}
+                if order['status'] == 'PENDING':
+                    identifier = order.get('paymobOrderId', '')
+                    if (not paddle_ready('USD') or not paddle_checkout.eligible([x['id'] for x in order['items']]) or
+                            not isinstance(identifier, str) or not paddle_checkout.TRANSACTION.fullmatch(identifier)):
+                        return self.respond(503, {'ok': False, 'error': 'Paddle checkout unavailable'})
+                    result.update(mode=paddle_checkout.mode(), clientToken=paddle_checkout.credential('CLIENT_TOKEN'),
+                                  transactionId=identifier, total=order['total'], currency='USD',
+                                  email=order.get('buyer', {}).get('email', ''))
+                return self.respond(200, result)
+            if route == '/api/paddle/webhook':
+                if not paddle_checkout.verify_webhook(self._paddle_raw, self.headers.get('Paddle-Signature', '')):
+                    return self.respond(401, {'ok': False, 'error': 'Invalid signature'})
+                if not store.ready(): raise store.StoreUnavailable()
+                identifier = paddle_checkout.event_transaction(data)
+                if not identifier:
+                    return self.respond(200, {'ok': True, 'ignored': True})
+                order = store.find('paymob_order_id', identifier)
+                if (not order or order.get('paymentMethod') != 'Paddle' or
+                        order.get('paymentMode') != paddle_checkout.mode()):
+                    return self.respond(503, {'ok': False, 'error': 'Payment binding unavailable'})
+                try:
+                    if data['event_type'].startswith('adjustment.'):
+                        # Authenticated refund/credit/dispute notices only suspend
+                        # access. They never grant a new entitlement or restoration.
+                        event = {'transaction': identifier, 'kind': 'review_notice', 'amount': order['total']}
+                    else:
+                        event = paddle_checkout.reconcile(order)
+                        if not event: raise paddle_checkout.PaddleUnavailable()
+                    paid = record_paddle_event(order, event, self._paddle_raw)
+                    return self.respond(200, {'ok': True, 'paid': paid})
+                except paddle_checkout.PaymentMismatch:
+                    return self.respond(400, {'ok': False, 'error': 'Payment binding mismatch'})
+                except paddle_checkout.PaddleUnavailable:
+                    return self.respond(503, {'ok': False, 'error': 'Payment verification unavailable'})
             if route=='/api/meta/events':
                 if not meta_capi.enabled():return self.respond(202,{'ok':True})
                 try:
@@ -978,10 +1061,13 @@ class Handler(BaseHTTPRequestHandler):
                         requested_revision != checkout_catalog_revision(country, pricing_at)):
                     return self.respond(409,{'ok':False,'code':'CATALOG_REFRESH_REQUIRED','error':'تغيرت الأسعار أو العروض. حدّث السلة وراجع الإجمالي قبل الدفع.'})
                 selected=data.get('paymentProvider') or 'kashier'
-                if selected not in ('kashier','paypal'):
+                allowed = ('kashier', 'paypal') + (('paddle',) if paddle_ready('USD') else ())
+                if selected not in allowed:
                     return self.respond(403,{'ok':False,'code':'PAYMENT_PROVIDER_NOT_ALLOWED',
                                              'error':'وسيلة الدفع غير متاحة. حدّث صفحة الشراء.'})
                 using_paypal=selected=='paypal'
+                using_paddle=selected=='paddle'
+                using_usd=using_paypal or using_paddle
                 if not checkout_provider_ready(selected, localization.COUNTRIES[country]['currency']):
                     return self.respond(503,{'ok':False,'error':'الشراء غير متاح حاليًا. يرجى العودة قريبًا.'})
                 items=data.get('items')
@@ -990,10 +1076,13 @@ class Handler(BaseHTTPRequestHandler):
                 ids=[x.get('id') if isinstance(x,dict) else None for x in items]
                 if any(i not in BOOKS for i in ids) or len(set(ids))!=len(ids):
                     return self.respond(400,{'ok':False,'error':'الكتب غير صالحة أو مكررة.'})
-                price_config=localization.pricing_for_country(PRICES,'SA' if using_paypal else country,at=pricing_at)
+                if using_paddle and not paddle_checkout.eligible(ids):
+                    return self.respond(403, {'ok': False, 'code': 'PADDLE_BOOK_NOT_APPROVED',
+                                              'error': 'اختر وسيلة دفع أخرى للكتب المحددة.'})
+                price_config=localization.pricing_for_country(PRICES,'SA' if using_usd else country,at=pricing_at)
                 total=catalog.total_for_items(ids,price_config)
                 currency=price_config['currency']
-                if not (paypal_ready(currency) if using_paypal else payment_currency_supported(currency)):
+                if not (paddle_ready(currency) if using_paddle else paypal_ready(currency) if using_paypal else payment_currency_supported(currency)):
                     return self.respond(503,{'ok':False,'error':'الدفع بهذه العملة غير متاح حاليًا.'})
                 conversion=selected=='kashier' and currency=='USD'
                 if route=='/api/checkout-quote':
@@ -1008,11 +1097,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(400,{'ok':False,'code':'INVALID_CUSTOMER','fields':field_errors,
                                              'error':'راجع بيانات التواصل الموضحة قبل الدفع.'})
                 pricing_quote=None
-                if using_paypal and country == 'EG':
+                if using_usd and country == 'EG':
                     displayed=localization.pricing_for_country(PRICES,country,at=pricing_at)
                     pricing_quote={'displayCurrency':'EGP',
                                    'displayTotal':f'{catalog.total_for_items(ids,displayed):.2f}',
                                    'chargeCurrency':'USD','chargeTotal':f'{total:.2f}'}
+                if using_paddle:
+                    if pricing_quote is None:
+                        pricing_quote = {'displayCurrency': 'USD', 'displayTotal': f'{total:.2f}',
+                                         'chargeCurrency': 'USD', 'chargeTotal': f'{total:.2f}'}
+                    pricing_quote['paddleProducts'] = {bid: paddle_checkout.product_map()[bid] for bid in ids}
                 if conversion:
                     pricing_quote=checkout_pricing.verify(data.get('quoteToken'),ids,country,total,payment_mode(),os.environ.get('TABO_SESSION_BINDING_KEY',''))
                     total=float(Decimal(pricing_quote['chargeTotal']))
@@ -1020,8 +1114,8 @@ class Handler(BaseHTTPRequestHandler):
                 checkout_secret=secrets.token_urlsafe(32)
                 order={'id':'TABO-'+secrets.token_hex(8).upper(),'status':'PENDING','items':[{'id':i,'name':seo.current_books()[i]['name']} for i in ids],
                        'total':total,'currency':currency,'country':country,'pricingQuote':pricing_quote,
-                       'paymobMethodId':paymob_method_id,'paymentMode':paypal_checkout.mode() if using_paypal else payment_mode(),
-                       'paymentMethod':'PayPal' if using_paypal else 'Kashier',
+                       'paymobMethodId':paymob_method_id,'paymentMode':paddle_checkout.mode() if using_paddle else paypal_checkout.mode() if using_paypal else payment_mode(),
+                       'paymentMethod':'Paddle' if using_paddle else 'PayPal' if using_paypal else 'Kashier',
                        'displayLanguage':'en' if data.get('language')=='en' else 'ar','createdAt':now(),
                        'token':None,'buyer':{**customer,'language':'en' if data.get('language')=='en' else 'ar',
                                              'receiptRequested':order_receipts.enabled(),
@@ -1037,7 +1131,9 @@ class Handler(BaseHTTPRequestHandler):
                     try:checkout_recovery.enroll(order['id'])
                     except Exception:pass  # Consent remains durable for worker enrollment retries.
                 owner_dashboard.link_order_async(self.cookie(owner_dashboard.INSIGHT_COOKIE),self.device_hash(),order['id'])
-                try: link,provider_order_id=paypal_checkout.create(order) if using_paypal else payment_checkout(order,customer)
+                try:
+                    link,provider_order_id=(paddle_checkout.create(order) if using_paddle else
+                                            paypal_checkout.create(order) if using_paypal else payment_checkout(order,customer))
                 except Exception as exc:
                     log_payment_gateway_error(selected,exc)
                     return self.respond(503,{'ok':False,'error':'تعذر إنشاء صفحة الدفع الآن. حاول مرة أخرى بعد قليل.'})
@@ -1527,7 +1623,7 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/snap-tracking.js': return self.asset('snap-tracking.js','text/javascript; charset=utf-8')
         if route=='/seo.js': return self.asset('seo.js','text/javascript; charset=utf-8')
         if route=='/seo.css': return self.asset('seo.css','text/css; charset=utf-8')
-        if route in ('/checkout-core.js','/checkout-page.js','/offer-pricing.js','/book-sharing.js','/download-progress.js','/error-monitoring.js','/admin-tools.js'):
+        if route in ('/checkout-core.js','/checkout-page.js','/paddle-checkout.js','/offer-pricing.js','/book-sharing.js','/download-progress.js','/error-monitoring.js','/admin-tools.js'):
             return self.asset(route.lstrip('/'),'text/javascript; charset=utf-8')
         optimized_cover=re.fullmatch(r'/covers/(book[1-9][0-9]*)\.webp',route)
         if optimized_cover and optimized_cover.group(1) in BOOKS:
@@ -1537,6 +1633,11 @@ class Handler(BaseHTTPRequestHandler):
             if (ROOT / filename).is_file():
                 return self.asset(filename, 'image/webp')
         if route=='/paypal-return.html': return self.html('paypal-return.html')
+        if route == '/paddle-checkout.html':
+            if not paddle_checkout.configured():
+                return self.respond(503, {'ok': False, 'error': 'Paddle checkout unavailable'},
+                                    {'X-Robots-Tag': 'noindex, nofollow, noarchive'})
+            return self.html('paddle-checkout.html')
         if route=='/order-help': return self.html('order-help.html')
         if route=='/order-help.js': return self.asset('order-help.js','text/javascript; charset=utf-8')
         if route=='/sigma-test': return self.html('sigma-quiz.html',{'X-Robots-Tag':'noindex, nofollow, noarchive'})
@@ -1564,7 +1665,7 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/health': return self.respond(200,{'ok':True})
         if route=='/api/config':
             country=self.pricing_country()
-            return self.respond(200,{'checkoutEnabled':checkout_provider_ready('kashier',localization.COUNTRIES[country]['currency']) or paypal_ready('USD'),
+            return self.respond(200,{'checkoutEnabled':checkout_provider_ready('kashier',localization.COUNTRIES[country]['currency']) or paypal_ready('USD') or paddle_ready('USD'),
                                      'paymentProvider':'kashier'})
         if route=='/api/store-config':
             pricing_at = time.time()
@@ -1573,11 +1674,17 @@ class Handler(BaseHTTPRequestHandler):
             config=localization.pricing_for_country(PRICES,country,at=pricing_at)
             config['kashierAvailable']=checkout_provider_ready('kashier',config['currency'])
             config['paypalAvailable']=paypal_ready('USD')
-            config['checkoutEnabled']=config['kashierAvailable'] or config['paypalAvailable']
+            config['paddleAvailable']=paddle_ready('USD')
+            config['paddleBooks']=sorted(paddle_checkout.product_map()) if config['paddleAvailable'] else []
+            config['checkoutEnabled']=config['kashierAvailable'] or config['paypalAvailable'] or config['paddleAvailable']
             config['checkoutSupported']=config['currency'] in ('EGP','USD')
             config['allowedPaymentProviders']=['kashier','paypal']
+            if config['paddleAvailable']:
+                config['allowedPaymentProviders'].append('paddle')
             if config['currency']=='EGP':
                 config['paypalPricing']=localization.pricing_for_country(PRICES,'SA',at=pricing_at)
+                if config['paddleAvailable']:
+                    config['paddlePricing']=config['paypalPricing']
             config['receiptEmailEnabled']=order_receipts.enabled()
             config['bookEmailEnabled']=book_emails.enabled()
             config['catalogRevision']=checkout_catalog_revision(country, pricing_at)
@@ -1607,7 +1714,7 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[0-9a-f]{64}',key): return self.respond(403,{'ok':False,'error':'رابط متابعة غير صالح.'})
             order=store.find('status_key',key) if store.ready() else None
             if not order: return self.respond(403,{'ok':False,'error':'رابط متابعة غير صالح.'})
-            return self.respond(200,{'ok':True,'status':order['status'],'order_id':order['id'],
+            return self.respond(200,{'ok':True,'status':order['status'],'order_id':order['id'],'paymentMethod':order['paymentMethod'],
               'books':[i['name'] for i in order['items']],
               'pricing':payment_price_summary(order),
               'ready':order['status']=='PAID'})

@@ -40,6 +40,7 @@ jobs:
       - run: node tests/test_snap_tracking.cjs
       - run: node tests/test_checkout_quote.cjs
       - run: node tests/test_paypal_checkout.cjs
+      - run: node tests/test_paddle_checkout.cjs
       - run: node tests/test_checkout_page.cjs
       - run: node tests/test_seo_rendering.cjs
       - run: node tests/test_reader_comments.cjs
